@@ -1,0 +1,7 @@
+FROM nginx:1.27-alpine
+
+COPY templates/ /etc/nginx/templates/
+COPY html/ /usr/share/nginx/html/
+
+ENV API_UPSTREAM=order-api:8080
+EXPOSE 80

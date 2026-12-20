@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>로그인이 자꾸 풀려요 — Redis 세션 트러블슈팅</title>
+<meta name="claude:search" content="Redis 세션과 쿠키 이름 충돌로 로그인이 풀리던 문제를 정리한 11장짜리 카드뉴스입니다. 좌우로 넘기며 Redis의 정의, 세션 동작 방식, 진단 과정, 원인, 해결, 실무 운영 방법을 읽습니다. 인스타그램 카드뉴스처럼 정사각형 카드가 가로로 이어지는 슬라이드 형식입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#efe9e3,#15100c);--card:light-dark(#ffffff,#211913);--ink:light-dark(#21160f,#f3ece6);--muted:light-dark(#6f6259,#b4a69b);--line:light-dark(#e6ddd5,#3a2e25);--red:#d82c20;--esp:#2a1b12;--soft:light-dark(#fbf3ee,#2b2019);--ok:#2f8a57}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:.9em}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{max-width:1240px;margin:0 auto;padding:28px 20px 8px}
+header h1{margin:0;font-size:clamp(26px,4vw,40px);line-height:1.1;font-weight:900}
+header p{margin:8px 0 0;color:var(--muted)}
+.deck{display:flex;gap:20px;overflow-x:auto;scroll-snap-type:x mandatory;padding:20px max(20px,calc(50vw - 290px)) 28px;scroll-behavior:smooth;scrollbar-width:none}
+.deck::-webkit-scrollbar{display:none}
+.c{flex:0 0 min(580px,88vw);aspect-ratio:1/1;scroll-snap-align:center;background:var(--card);border-radius:22px;padding:clamp(22px,4.5vw,40px);display:flex;flex-direction:column;box-shadow:0 18px 40px -22px rgba(40,20,10,.35);overflow:hidden;position:relative}
+.c .no{font:700 13px "JetBrains Mono",monospace;color:var(--red)}
+.c h2{font-size:clamp(22px,3.6vw,31px);line-height:1.2;margin:10px 0 14px;font-weight:900}
+.c p{margin:0 0 10px;font-size:clamp(14px,2.1vw,16.5px)}
+.c .foot{margin-top:auto;font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between}
+.c.dark{background:var(--esp);color:#f7efe8}
+.c.dark .foot{color:#c9b8aa}
+.hl{color:var(--red);font-weight:700}
+.box{background:var(--soft);border-radius:14px;padding:14px 16px;font-size:clamp(13px,2vw,15px)}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.chip{border:1.5px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13.5px;font-weight:500}
+.chip.on{background:var(--red);border-color:var(--red);color:#fff}
+.steps{display:grid;gap:9px;counter-reset:s;margin:4px 0}
+.steps div{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;align-items:start;font-size:clamp(13px,2vw,15.5px)}
+.steps div::before{counter-increment:s;content:counter(s);width:28px;height:28px;border-radius:50%;background:var(--esp);color:#fff;display:grid;place-items:center;font:700 13px "JetBrains Mono",monospace}
+.c.dark .steps div::before{background:var(--red)}
+pre{margin:0;background:#1b120c;color:#f2e6dc;border-radius:12px;padding:14px 16px;font:500 13px/1.6 "JetBrains Mono",monospace;overflow-x:auto}
+pre b{color:#ff8a7a;font-weight:500}
+nav.ctl{display:flex;justify-content:center;align-items:center;gap:14px;padding:0 20px 40px}
+nav.ctl button{width:46px;height:46px;border-radius:50%;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:20px;cursor:pointer}
+nav.ctl button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.dots{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.dots i{width:8px;height:8px;border-radius:50%;background:var(--line);display:block}
+.dots i.on{background:var(--red);width:22px;border-radius:5px}
+.cnt{font:500 13px "JetBrains Mono",monospace;color:var(--muted);min-width:60px;text-align:center;white-space:nowrap}
+@media(max-width:600px){.c{aspect-ratio:auto;min-height:88vw}.dots{display:none}.deck{gap:12px}}
+</style>
+
+<header>
+  <h1>로그인이 자꾸 풀리던 이유</h1>
+  <p>미니 주문 서비스 DevOps 케이스 스터디 · 트러블슈팅 #11 · 좌우로 넘겨 보세요 (← → 키 가능)</p>
+</header>
+
+<section class="deck" id="deck" tabindex="0" aria-label="카드뉴스">
+
+  <!-- 1 표지 -->
+  <article class="c dark">
+    <span class="no">TROUBLESHOOTING #11</span>
+    <h2 style="font-size:clamp(30px,5.6vw,48px);margin-top:auto">로그인이<br>자꾸 풀려요</h2>
+    <p style="color:#e5d6ca">kafka-ui를 새로고침하면<br>주문 앱이 로그아웃되는 문제</p>
+    <div class="row" style="margin:18px 0 22px">
+      <span class="chip on">Redis 세션</span><span class="chip" style="border-color:#5a463a">쿠키</span><span class="chip" style="border-color:#5a463a">Spring Session</span>
+    </div>
+    <div class="foot"><span>미니 주문 서비스 · DevOps 스터디</span><span>1 / 11</span></div>
+  </article>
+
+  <!-- 2 Redis 정의 -->
+  <article class="c">
+    <span class="no">01 · 개념</span>
+    <h2>Redis는<br>메모리 위의 초고속 사물함</h2>
+    <p><b>Re</b>mote <b>Di</b>ctionary <b>S</b>erver. 데이터를 디스크가 아닌 <span class="hl">메모리</span>에 <b>키-값</b>으로 저장해서 아주 빠르게 읽고 써요.</p>
+    <div class="box" style="display:grid;gap:6px;margin:6px 0 14px">
+      <div><b>빠름</b> — 메모리 기반이라 응답이 보통 1ms 안팎</div>
+      <div><b>만료 시간(TTL)</b> — "30분 뒤 자동 삭제"를 키마다 지정</div>
+      <div><b>자료구조</b> — 문자열, 해시, 리스트, 정렬 집합 등</div>
+    </div>
+    <p style="font-size:14px;color:var(--muted)">이럴 때 써요</p>
+    <div class="row"><span class="chip on">로그인 세션</span><span class="chip">캐시</span><span class="chip">랭킹</span><span class="chip">분산 락</span><span class="chip">요청 횟수 제한</span></div>
+    <div class="foot"><span>식당 비유: 입장 팔찌 보관함</span><span>2 / 11</span></div>
+  </article>
+
+  <!-- 3 세션 구조 -->
+  <article class="c">
+    <span class="no">02 · 우리 구조</span>
+    <h2>브라우저엔 번호표만,<br>내용은 Redis에</h2>
+    <div class="steps">
+      <div><span>로그인 성공 → order-api가 세션 생성</span></div>
+      <div><span>Redis에 저장 <code>order:session:sessions:{id}</code><br><span class="hl">TTL 30분</span> (안 쓰면 자동 만료)</span></div>
+      <div><span>브라우저에는 <b>세션 ID만 담긴 쿠키</b>를 발급</span></div>
+      <div><span>다음 요청마다 쿠키 → Redis 조회 → "로그인한 손님"</span></div>
+    </div>
+    <div class="box" style="margin-top:12px"><b>왜 서버 메모리가 아니라 Redis?</b><br>앱이 2대, 10대로 늘어나도 <b>모두 같은 Redis</b>를 보니까 어느 서버로 가도 로그인이 유지돼요. 쿠버네티스에서 파드를 늘리려면 꼭 필요한 구조예요.</div>
+    <div class="foot"><span>Spring Session + Redis</span><span>3 / 11</span></div>
+  </article>
+
+  <!-- 4 현상 -->
+  <article class="c">
+    <span class="no">03 · 현상</span>
+    <h2>"20초마다 로그아웃돼요"</h2>
+    <p>처음엔 시간 문제처럼 보였어요. 그런데 다시 보니 <span class="hl">특정 행동 직후</span>에만 풀리고 있었어요.</p>
+    <div class="steps">
+      <div><span><code>localhost:3000</code> 주문 앱 로그인</span></div>
+      <div><span>옆 탭의 <code>localhost:8989</code> kafka-ui 새로고침</span></div>
+      <div><span>주문 앱으로 돌아와 아무 요청 → <b class="hl">401 Unauthorized</b></span></div>
+      <div><span>화면: "로그인이 만료됐어요"</span></div>
+    </div>
+    <div class="box" style="margin-top:12px">"~할 때마다"라는 패턴을 찾는 것이 트러블슈팅의 절반이에요.</div>
+    <div class="foot"><span>재현 조건 찾기</span><span>4 / 11</span></div>
+  </article>
+
+  <!-- 5 진단 -->
+  <article class="c">
+    <span class="no">04 · 진단</span>
+    <h2>증거로 범위 좁히기</h2>
+    <div class="steps">
+      <div><span><b>Redis TTL 확인</b> <code>TTL order:session:…</code> → 1800 근처<br><span style="color:var(--ok);font-weight:700">Redis는 정상</span></span></div>
+      <div><span><b>F12 → Network</b> 401 난 요청의 <code>Cookie: SESSION=…</code> 값이 <span class="hl">Redis에 없는 ID</span></span></div>
+      <div><span><b>F12 → Application → Cookies</b> localhost에 <code>SESSION</code>이 하나뿐이고, kafka-ui를 열 때마다 값이 바뀜</span></div>
+    </div>
+    <div class="box" style="margin-top:12px"><b>가설</b> 누군가 우리 쿠키를 덮어쓰고 있다</div>
+    <div class="foot"><span>저장소 → 요청 → 브라우저 순서로</span><span>5 / 11</span></div>
+  </article>
+
+  <!-- 6 원인 1 -->
+  <article class="c">
+    <span class="no">05 · 원인 ①</span>
+    <h2>쿠키는 포트를<br>구분하지 않아요</h2>
+    <div class="box" style="display:grid;gap:8px;margin-bottom:12px">
+      <div class="row" style="align-items:center"><span class="chip">localhost:3000</span><span>주문 앱</span></div>
+      <div class="row" style="align-items:center"><span class="chip">localhost:8989</span><span>kafka-ui</span></div>
+      <div style="font-weight:700">→ 브라우저 쿠키 입장에선 둘 다 그냥 <span class="hl">localhost</span></div>
+    </div>
+    <p>쿠키 표준(RFC 6265)에 "쿠키는 포트로 격리되지 않는다"고 명시돼 있어요. 한 포트의 서비스가 쓴 쿠키를 같은 호스트의 다른 포트 서비스가 읽고 <b>덮어쓸 수도</b> 있어요.</p>
+    <p style="color:var(--muted);font-size:14px">반면 브라우저 보안의 기본인 Same-Origin 정책은 포트까지 구분해요. 그래서 더 헷갈려요.</p>
+    <div class="foot"><span>RFC 6265 §8.5</span><span>6 / 11</span></div>
+  </article>
+
+  <!-- 7 원인 2 -->
+  <article class="c dark">
+    <span class="no">06 · 원인 ②</span>
+    <h2>게다가 이름까지<br>똑같았어요</h2>
+    <p style="color:#e5d6ca">Spring Session의 기본 쿠키 이름은 <code style="color:#ff8a7a">SESSION</code>. kafka-ui(Spring 기반)도 <code style="color:#ff8a7a">SESSION</code>을 써요.</p>
+    <div class="steps" style="margin-top:6px">
+      <div><span>주문 앱 → <code>Set-Cookie: SESSION=A</code></span></div>
+      <div><span>kafka-ui → <code>Set-Cookie: SESSION=B</code> (A를 덮어씀)</span></div>
+      <div><span>주문 앱 요청 → <code>Cookie: SESSION=B</code></span></div>
+      <div><span>Redis에 B가 없음 → <b style="color:#ff8a7a">401 로그아웃</b></span></div>
+    </div>
+    <div class="foot"><span>같은 모양의 팔찌를 나눠준 두 가게</span><span>7 / 11</span></div>
+  </article>
+
+  <!-- 8 해결 -->
+  <article class="c">
+    <span class="no">07 · 해결</span>
+    <h2>우리 팔찌에<br>고유한 이름 붙이기</h2>
+    <pre>server:
+  servlet:
+    session:
+      cookie:
+        <b>name: ORDER_SESSION</b>
+        http-only: true
+        same-site: lax</pre>
+    <div class="steps" style="margin-top:14px">
+      <div><span>order-api 재시작 → 다시 로그인</span></div>
+      <div><span>kafka-ui 여러 번 새로고침 → <span style="color:var(--ok);font-weight:700">로그인 유지</span></span></div>
+      <div><span>쿠키 목록에 <code>ORDER_SESSION</code>과 <code>SESSION</code>이 따로 존재</span></div>
+    </div>
+    <div class="foot"><span>코드 수정 없이 설정 1줄</span><span>8 / 11</span></div>
+  </article>
+
+  <!-- 9 실무 -->
+  <article class="c">
+    <span class="no">08 · 실무에서는</span>
+    <h2>애초에 부딪히지 않게<br>설계해요</h2>
+    <div class="steps">
+      <div><span><b>서비스마다 도메인 분리</b><br><code>shop.example.com</code> / <code>kafka-ui.internal.example.com</code></span></div>
+      <div><span><b>관리 도구는 내부망 뒤로</b> VPN·SSO·보안그룹으로 접근 제한</span></div>
+      <div><span><b>쿠키 속성</b> 고유 이름 + <code>HttpOnly</code> + <code>Secure</code> + <code>SameSite</code>, 가능하면 <code>__Host-</code> 접두사</span></div>
+      <div><span><b>세션 저장소</b> ElastiCache Multi-AZ 복제 + 자동 Failover</span></div>
+    </div>
+    <p style="margin-top:10px;font-size:13.5px;color:var(--muted)">같은 호스트의 여러 앱이 같은 세션 쿠키 이름을 써서 서로 로그아웃시키는 문제는 Atlassian, Kibana 같은 제품의 공식 문서에도 나와요.</p>
+    <div class="foot"><span>재발 방지 = 구조로 막기</span><span>9 / 11</span></div>
+  </article>
+
+  <!-- 10 Redis 운영 체크리스트 -->
+  <article class="c">
+    <span class="no">09 · Redis 운영 체크리스트</span>
+    <h2>세션 저장소로 쓸 때<br>꼭 보는 것</h2>
+    <div class="box" style="display:grid;gap:9px">
+      <div><b>메모리 한도 · eviction 정책</b> — ElastiCache 기본은 <code>volatile-lru</code>. 메모리가 차면 TTL이 있는 키(=세션)부터 지워질 수 있어요</div>
+      <div><b>지표 감시</b> — 메모리 사용률, <code>evicted_keys</code>, 연결 수, 401 응답 비율</div>
+      <div><b><code>KEYS *</code> 금지</b> — 운영에서는 <code>SCAN</code>으로 나눠 조회</div>
+      <div><b>보안</b> — 비밀번호(AUTH), 전송 구간 암호화(TLS), 사설 서브넷 + 보안그룹</div>
+      <div><b>세션엔 반드시 TTL</b> — 만료 없는 세션은 메모리를 계속 차지해요</div>
+    </div>
+    <div class="foot"><span>Metricbeat redis 모듈로 수집 예정</span><span>10 / 11</span></div>
+  </article>
+
+  <!-- 11 요약 -->
+  <article class="c dark">
+    <span class="no">10 · 정리</span>
+    <h2>이번에 배운 것</h2>
+    <div class="steps">
+      <div><span><b>쿠키는 도메인 단위</b> — 포트가 달라도 같은 이름이면 충돌</span></div>
+      <div><span><b>Redis는 세션의 금고</b> — 앱을 늘려도 로그인 유지 (stateless)</span></div>
+      <div><span><b>증거 순서</b> 저장소(TTL) → 요청(Network) → 브라우저(Cookies)</span></div>
+    </div>
+    <div class="box" style="background:#3a2a20;margin-top:14px;color:#f7efe8">현상 → 재현 조건 → 증거 → 가설 → 검증 → 해결 → <b style="color:#ff8a7a">재발 방지</b></div>
+    <div class="foot"><span>미니 주문 서비스 · DevOps 스터디</span><span>11 / 11</span></div>
+  </article>
+</section>
+
+<nav class="ctl" aria-label="카드 이동">
+  <button id="prev" aria-label="이전 카드">‹</button>
+  <div class="dots" id="dots"></div>
+  <span class="cnt" id="cnt">1 / 11</span>
+  <button id="next" aria-label="다음 카드">›</button>
+</nav>
+
+<script>
+{
+  const deck = document.getElementById('deck');
+  const cards = [...deck.querySelectorAll('.c')];
+  const dots = document.getElementById('dots');
+  const cnt = document.getElementById('cnt');
+  dots.innerHTML = cards.map(() => '<i></i>').join('');
+  let cur = 0;
+  const go = (i) => {
+    cur = Math.max(0, Math.min(cards.length - 1, i));
+    cards[cur].scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  };
+  const mark = (i) => {
+    cur = i;
+    [...dots.children].forEach((d, k) => d.classList.toggle('on', k === i));
+    cnt.textContent = (i + 1) + ' / ' + cards.length;
+  };
+  const io = new IntersectionObserver((es) => {
+    es.forEach((e) => { if (e.isIntersecting) mark(cards.indexOf(e.target)); });
+  }, { root: deck, threshold: 0.6 });
+  cards.forEach((c) => io.observe(c));
+  document.getElementById('prev').addEventListener('click', () => go(cur - 1));
+  document.getElementById('next').addEventListener('click', () => go(cur + 1));
+  addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); go(cur + 1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); go(cur - 1); }
+  });
+  mark(0);
+}
+</script>
+</body>
+</html>

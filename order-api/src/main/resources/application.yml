@@ -1,0 +1,82 @@
+spring:
+  application:
+    name: order-api
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:orderdb}?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:1234}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      connection-timeout: 3000
+
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+  session:
+    timeout: 30m
+    redis:
+      namespace: order:session
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      properties:
+        spring.json.add.type.headers: false
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    admin:
+      operation-timeout: 10s
+
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: 8080
+  shutdown: graceful
+  forward-headers-strategy: native
+  servlet:
+    session:
+      cookie:
+        name: ORDER_SESSION   # 같은 localhost의 다른 앱(kafka-ui 등)과 쿠키 이름 충돌 방지
+        http-only: true
+        same-site: lax
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+
+app:
+  kafka:
+    topic: order-created
+    partitions: 3
+    replicas: ${KAFKA_TOPIC_REPLICAS:1}
+  chaos:
+    enabled: ${CHAOS_ENABLED:true}
+  demo-user:
+    enabled: ${DEMO_USER_ENABLED:true}
+    username: demo
+    password: demo1234
+
+logging:
+  level:
+    com.study: INFO

@@ -1,0 +1,25 @@
+# ===== 1단계: 큰 주방에서 요리하기 (빌드) =====
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /workspace
+
+# 재료 목록부터 복사 → 재료(라이브러리)를 미리 받아두기
+COPY gradlew .
+COPY gradle gradle
+COPY build.gradle settings.gradle ./
+RUN chmod +x gradlew && ./gradlew --no-daemon dependencies > /dev/null 2>&1 || true
+
+# 레시피(소스코드) 복사 → 요리(jar 만들기)
+COPY src src
+RUN ./gradlew --no-daemon bootJar -x test
+
+# ===== 2단계: 완성된 요리만 작은 도시락통에 담기 (실행) =====
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+
+# 관리자(root)가 아닌 일반 직원 계정으로 실행 (보안)
+RUN groupadd --system app && useradd --system --gid app app
+COPY --from=build /workspace/build/libs/app.jar app.jar
+USER app
+
+EXPOSE 8080
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
