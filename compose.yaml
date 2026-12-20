@@ -1,6 +1,7 @@
 name: order
 
 services:
+  # ================= 인프라 =================
   mysql:
     image: mysql:8.0
     container_name: mysql
@@ -27,6 +28,11 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   kafka:
     image: apache/kafka:3.9.0
@@ -48,6 +54,12 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 3
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
 
   kafka-ui:
     image: ghcr.io/kafbat/kafka-ui:latest
@@ -59,7 +71,63 @@ services:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+
+  # ================= 우리 앱 =================
+  order-api:
+    build: ./order-api
+    image: order-api:0.1
+    container_name: order-api
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      DB_HOST: mysql
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  order-consumer:
+    build: ./order-consumer
+    image: order-consumer:0.1
+    container_name: order-consumer
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      DB_HOST: mysql
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  order-web:
+    build: ./web
+    image: order-web:0.1
+    container_name: order-web
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    environment:
+      API_UPSTREAM: order-api:8080
+    depends_on:
+      - order-api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
 volumes:
   mysql-data:
