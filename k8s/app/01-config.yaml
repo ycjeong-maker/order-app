@@ -1,0 +1,25 @@
+# 모든 앱이 같이 쓰는 설정 (비밀이 아닌 것)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-config
+  namespace: order
+data:
+  DB_HOST: "mysql"
+  DB_PORT: "3306"
+  DB_NAME: "orderdb"
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_TOPIC_REPLICAS: "1"
+---
+# 비밀번호 (Secret). base64로 저장될 뿐 암호화는 아니에요 → 운영은 Secrets Manager + External Secrets
+apiVersion: v1
+kind: Secret
+metadata:
+  name: order-secret
+  namespace: order
+type: Opaque
+stringData:
+  DB_USERNAME: "root"
+  DB_PASSWORD: "1234"

@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-api
+  namespace: order
+spec:
+  selector:
+    app: order-api
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-api
+  namespace: order
+  labels:
+    app: order-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: order-api
+  template:
+    metadata:
+      labels:
+        app: order-api
+    spec:
+      enableServiceLinks: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: order-api
+      initContainers:                 # compose의 depends_on 역할: 준비될 때까지 기다리기
+        - name: wait-for-deps
+          image: busybox:1.36
+          command: ["sh", "-c", "for s in mysql:3306 redis:6379 kafka:9092; do until nc -z ${s%:*} ${s#*:}; do echo \"waiting $s\"; sleep 2; done; done"]
+      containers:
+        - name: order-api
+          image: order-api:0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: order-config
+            - secretRef:
+                name: order-secret
+          startupProbe:               # 켜지는 중: 최대 150초 기다려줌
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:              # 살아있니? 실패하면 재시작
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 10
+          readinessProbe:             # 손님 받을 준비됐니? 실패하면 트래픽 제외
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              memory: 768Mi
