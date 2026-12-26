@@ -1,0 +1,25 @@
+# 정문 안내판: 들어온 요청을 주소(경로)에 따라 나눠 보내요
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: order
+  namespace: order
+spec:
+  ingressClassName: traefik          # EKS에서는 alb (AWS Load Balancer Controller)
+  rules:
+    - http:
+        paths:
+          - path: /api               # /api 로 시작하면 → 주방(order-api)으로 바로
+            pathType: Prefix
+            backend:
+              service:
+                name: order-api
+                port:
+                  number: 8080
+          - path: /                  # 나머지 전부 → 홀(order-web, 화면)
+            pathType: Prefix
+            backend:
+              service:
+                name: order-web
+                port:
+                  number: 80

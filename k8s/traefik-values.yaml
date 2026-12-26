@@ -1,0 +1,30 @@
+# Traefik(정문 관리인) 설치 설정 — kind 로컬 전용 값이에요
+deployment:
+  replicas: 1
+
+# 본사(control-plane) 노드에서 실행: kind-config.yaml에서 이 노드의 80번 문을 내 PC 8000번에 연결해 뒀어요
+nodeSelector:
+  ingress-ready: "true"
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+ports:
+  web:
+    hostPort: 80        # 노드의 80번 문 = 내 PC의 localhost:8000
+
+service:
+  spec:
+    type: ClusterIP     # 클라우드 로드밸런서가 없는 로컬이라 LoadBalancer 대신 ClusterIP
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+  name: traefik
+
+# 이번 편은 Ingress API만 사용 (Gateway API는 심화 트랙에서)
+gateway:
+  enabled: false
+gatewayClass:
+  enabled: false
